@@ -23,12 +23,20 @@ export default defineConfig({
         chrome: resolve(__dirname, "lib/chrome.js"),
         gemini: resolve(__dirname, "lib/gemini.js"),
         ollama: resolve(__dirname, "lib/ollama.js"),
+        "utils/index": resolve(__dirname, "lib/utils/index.js"),
       },
     },
     rollupOptions: {
       // make sure to externalize deps that shouldn't be bundled
       // into your library
-      external: ["@preact/signals-core", "@google/genai", "openai"],
+      external: [
+        "@anthropic-ai/sdk",
+        "@preact/signals-core",
+        "@google/genai",
+        "ollama",
+        "ollama/browser",
+        "openai",
+      ],
       output: {
         // Provide global variables to use in the UMD build
         // for externalized deps
@@ -37,6 +45,6 @@ export default defineConfig({
         },
       },
     },
-    soucemap: true,
+    sourcemap: true,
   },
 });
