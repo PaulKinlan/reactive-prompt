@@ -21,6 +21,8 @@ export default defineConfig({
         openai: resolve(__dirname, "lib/openai.js"),
         claude: resolve(__dirname, "lib/claude.js"),
         chrome: resolve(__dirname, "lib/chrome.js"),
+        "ai-sdk": resolve(__dirname, "lib/ai-sdk.js"),
+        core: resolve(__dirname, "lib/core.js"),
         gemini: resolve(__dirname, "lib/gemini.js"),
         ollama: resolve(__dirname, "lib/ollama.js"),
         "utils/index": resolve(__dirname, "lib/utils/index.js"),
@@ -46,5 +48,10 @@ export default defineConfig({
       },
     },
     sourcemap: true,
+  },
+  test: {
+    include: ["test/**/*.test.js"],
+    environment: "node",
+    testTimeout: 30000,
   },
 });

@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import http from "node:http";
 import fs from "node:fs";
@@ -376,7 +376,9 @@ test("chromePrompt interacts with LanguageModel API, destroys sessions, and reac
     );
 
     assert.equal(destroyCount, 2);
-    assert.deepEqual(createdOptions[0], { topK: 8, temperature: 0.6 });
+    assert.equal(createdOptions[0].topK, 8);
+    assert.equal(createdOptions[0].temperature, 0.6);
+    assert.ok(createdOptions[0].signal instanceof AbortSignal);
   } finally {
     if (originalLM === undefined) {
       delete globalThis.LanguageModel;
@@ -409,15 +411,77 @@ test("vite build emits all package.json exports with sourcemaps and loads cleanl
     const mod = await import(pathToFileURL(filePath).href);
     if (subpath === "./utils") {
       assert.equal(typeof mod.isSignal, "function");
+    } else if (subpath === "./core") {
+      assert.equal(typeof mod.createPrompt, "function");
+      assert.equal(typeof mod.disposePrompt, "function");
+    } else if (subpath === "./ai-sdk") {
+      assert.equal(typeof mod.prompt, "function");
+      assert.equal(typeof mod.AISDKPromptConfiguration, "function");
+      assert.equal(typeof mod.runAISDK, "function");
     } else if (subpath === ".") {
       assert.equal(typeof mod.claudePrompt, "function");
       assert.equal(typeof mod.openAIPrompt, "function");
       assert.equal(typeof mod.geminiPrompt, "function");
       assert.equal(typeof mod.ollamaPrompt, "function");
       assert.equal(typeof mod.chromePrompt, "function");
+      assert.equal(typeof mod.aiSdkPrompt, "function");
+      assert.equal(typeof mod.createPrompt, "function");
       assert.equal(typeof mod.isSignal, "function");
     } else {
       assert.equal(typeof mod.prompt, "function");
     }
+  }
+});
+
+test("openAIPrompt aborts the stale HTTP request when the signal changes", async () => {
+  const closedEarly = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const userText = body.messages[0].content;
+    const delay = userText.includes("slow") ? 500 : 0;
+    res.on("close", () => {
+      if (!res.writableEnded) closedEarly.push(userText);
+    });
+    setTimeout(() => {
+      if (res.destroyed) return;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "c",
+          object: "chat.completion",
+          created: 1,
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: `openai:${userText}` },
+              finish_reason: "stop",
+            },
+          ],
+        })
+      );
+    }, delay);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseURL = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const q = signal("slow question");
+    const cfg = new OpenAIPromptConfiguration({ key: "k", baseURL });
+    const response = openAIPrompt`${cfg}${q}`;
+    await new Promise((r) => setTimeout(r, 50));
+    q.value = "fast question";
+    assert.equal(
+      await waitForSignalValue(response, (v) => v !== undefined),
+      "openai:fast question"
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(closedEarly, ["slow question"]);
+    await new Promise((r) => setTimeout(r, 550));
+    assert.equal(response.value, "openai:fast question");
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
   }
 });
