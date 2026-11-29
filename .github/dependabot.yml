@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: "weekly"
     groups:
-      all-npm:
+      dependencies:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      security-updates:
+        applies-to: security-updates
         patterns:
           - "*"
