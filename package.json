@@ -1,11 +1,13 @@
 {
   "name": "@paulkinlan/reactive-prompt",
-  "version": "0.6.17",
+  "version": "0.7.0",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test"
+    "check": "for f in lib/*.js lib/utils/*.js vite.config.js test/*.js; do node --check \"$f\" || exit 1; done",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "engines": {
     "node": ">=22"
@@ -30,6 +32,9 @@
     "./chrome": {
       "import": "./dist/chrome.js"
     },
+    "./ai-sdk": {
+      "import": "./dist/ai-sdk.js"
+    },
     "./claude": {
       "import": "./dist/claude.js"
     },
@@ -42,12 +47,16 @@
     "./ollama": {
       "import": "./dist/ollama.js"
     },
+    "./core": {
+      "import": "./dist/core.js"
+    },
     "./utils": {
       "import": "./dist/utils/index.js"
     }
   },
   "devDependencies": {
-    "vite": "^7.3.7"
+    "vite": "^7.3.7",
+    "vitest": "^4.1.12"
   },
   "author": "Paul Kinlan <paul.kinlan@gmail.com>",
   "license": "Apache-2.0",

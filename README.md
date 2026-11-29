@@ -1,192 +1,236 @@
-# Reactive Prompt using Signals
+# Reactive Prompt
 
-I've been doing a lot of work on [Breadboard](https://github.com/breadboard-ai/breadboard). Breadboard is great because it changes the way you think about data flow through an LLM application by focusing on thinking about graphs. One of the things it does well is reacting to inputs updating and chaining of prompts. I wanted to see if I can make a simple imperative way to react to changing inputs.
+Reactive LLM prompts built on [Preact Signals](https://github.com/preactjs/signals).
 
-I thought it would be neat to experiment with:
+`prompt` is a tagged template literal that returns a **signal**. Interpolate any
+value — including other signals — and whenever one of those signals changes the
+prompt re-runs and the returned signal updates. Because the result is itself a
+signal, prompts chain naturally: the output of one prompt can be the input of
+the next, and only the prompts downstream of a change are re-run.
 
-1. Prompt resoponses should react as the inputs change.
-2. You should be able to chain responses easily, that is the output of one response can be used in another prompt.
+- **Providers:** Chrome Built-in AI (Gemini Nano), Vercel AI SDK models, Gemini,
+  Claude, OpenAI, Ollama, or any custom `run(prompt, { signal })` function.
+- **Cancellation built in:** when a dependency changes while a request is in
+  flight, the stale request is aborted with an `AbortSignal` and its late
+  result is discarded — a slow completion can never overwrite a newer one.
+- **Pay for what you import:** every provider is a separate entrypoint, and the
+  AI SDK adapter has zero runtime dependencies.
 
-Preact's `Signals` seemed like an ideal way to manage this.
+## Quickstart
 
-The `reactive-prompt` library exports a single function called `prompt` (streaming coming soon). It's a tagged template litteral which allows you to substitute any variable including Signals. When a Signal is referenced and updated, it's prompt will be recalculated.... and now we have reactive prompts.
+```bash
+npm install @paulkinlan/reactive-prompt @preact/signals-core
+```
 
-### Simple Demo
-
-```JavaScript
+```js
 import { prompt } from "@paulkinlan/reactive-prompt/chrome";
 import { signal, effect } from "@preact/signals-core";
 
 const name = signal("Paul");
+const greeting = prompt`Say "Hello ${name}" in French.`;
 
-const response = prompt`Say "Hello ${name}".`;
-
-effect(async () => {
-  console.log(await response.value);
+effect(() => {
+  if (greeting.value) console.log(greeting.value);
 });
 
-setTimeout(() => name.value = "Serene", 2000);
+// Re-runs the prompt (and aborts the previous request if it is still running).
+setTimeout(() => (name.value = "Serene"), 2000);
 ```
 
-### Prompt Chaining
+## Architecture
 
-You can chain multiple prompts together, that is the output of one prompt can be the input of another prompt. For sufficiently complex data flows this means that you only the prompts that need updating will be re-run.
+```mermaid
+flowchart LR
+  S1["signal(s) / values"] --> T["prompt tagged template"]
+  T --> A["accumulate: interpolated prompt text (computed on change)"]
+  A --> E["effect: new AbortController per run, aborts previous run"]
+  E --> R["provider runner(text, { signal, onChunk })"]
+  R -->|"latest run only"| O["returned signal"]
+  O --> N["next prompt using this output (chaining)"]
+  O --> UI["effect / UI"]
+```
 
-```JavaScript
+1. `accumulate` joins the template strings with the current value of every
+   interpolated signal (configuration objects are stripped from the text).
+2. An `effect` watches that text. On every change it aborts the previous
+   run's `AbortController` and starts a new run with a fresh `AbortSignal`.
+3. The provider runner sends the request, forwarding the `AbortSignal` to the
+   SDK (`fetch`, `LanguageModel.create/prompt`, `doGenerate`, ...).
+4. Only the latest run may write to the returned signal (streaming chunks
+   included). Abort errors are swallowed; real errors are logged (or sent to
+   your `onError`).
+
+## Entrypoints
+
+| Import | Provider | Notes |
+| --- | --- | --- |
+| `@paulkinlan/reactive-prompt/chrome` | Chrome Built-in AI Prompt API | `self.LanguageModel`, falls back to legacy `self.ai.languageModel` |
+| `@paulkinlan/reactive-prompt/ai-sdk` | Any [Vercel AI SDK](https://ai-sdk.dev) `LanguageModel` | No `ai` dependency required |
+| `@paulkinlan/reactive-prompt/gemini` | Gemini API (`@google/genai`) | Needs `key` |
+| `@paulkinlan/reactive-prompt/claude` | Anthropic (`@anthropic-ai/sdk`) | Needs `key` |
+| `@paulkinlan/reactive-prompt/openai` | OpenAI (`openai`) | Needs `key`, supports `baseURL` |
+| `@paulkinlan/reactive-prompt/ollama` | Ollama (`ollama/browser`) | Defaults to `llama3.2` |
+| `@paulkinlan/reactive-prompt/core` | Bring your own runner | `createPrompt`, `disposePrompt`, `abortPrompt` |
+| `@paulkinlan/reactive-prompt` | Everything above | Pulls in every SDK |
+
+## Prompt chaining
+
+```js
 import { prompt } from "@paulkinlan/reactive-prompt/chrome";
 import { signal, effect } from "@preact/signals-core";
 
 const nameSignal = signal("Paul Kinlan");
 
-const prompterSignal = prompt`Using "${nameSignal}", extract the following data:
+const person = prompt`Using "${nameSignal}", extract first name and surname. Return JSON.`;
+const form = prompt`Create an HTML form with fields for: ${person}. Return only HTML.`;
 
-+ First name
-+ Surname
-+ Date of Birth
-
-Return as valid JSON
-"`;
-
-const uiBuilderSignal = prompt`You are an expert web developer, and you have been tasked with creating a form for a client. The form should have the following fields: "${prompterSignal}".
-
-Return the required HTML for the form only and populate the default values.`;
-
-effect(async () => {
-  const val = await uiBuilderSignal.value;
-  output.innerHTML = parseCodeFromMarkdown(val);
+effect(() => {
+  // Model output is untrusted: render it as text, or sanitize before using as HTML.
+  output.textContent = form.value ?? "";
 });
 
-setTimeout(() => name.value = "Jack Jones", 5000);
+setTimeout(() => (nameSignal.value = "Jack Jones"), 5000);
 ```
 
-### Custom Settings
+## Configuration
 
-Many LLM's require custom settings, however this implementation that uses tagged template litterals that return a signal has forgone a typical constructor where you might be able to add in custom configuration such as `temperature`, `topK` or even environment variables. To get around this, we use a custom `PromptConfiguration` object that can be embeded in a prompt and used by the underlying implementation. This configuration will be removed from the acutal prompt when it's executed.
+Settings are passed by interpolating a `PromptConfiguration` subclass anywhere
+in the template. It is removed from the text sent to the model.
 
-Note: `ChromePromptConfiguration` is a subclass of `PromptConfiguration` and enables you to set the specific configuration options for Chrome's prompting library. When we add support for more LLM's each LLM will have it's own `PromptConfiguration` subclass.
-
-```JavaScript
+```js
 import { prompt, ChromePromptConfiguration } from "@paulkinlan/reactive-prompt/chrome";
-import { signal, effect } from "@preact/signals-core";
 
-const name = signal("Paul");
-const config = new ChromePromptConfiguration();
-config.temperature = 0.5;
-config.topK = 10;
+const config = new ChromePromptConfiguration({ temperature: 0.5, topK: 10 });
 const response = prompt`${config}Say "hello ${name}".`;
-
-effect(async () => {
-  console.log(await response.value);
-});
-
-setTimeout(() => (name.value = "Serene"), 3000);
 ```
 
-## Chrome's experimental prompt API
+## Chrome Built-in AI
 
-This library relies on Chrome's experimental prompt API.
+Uses the [Prompt API](https://developer.chrome.com/docs/ai/prompt-api)
+(`LanguageModel`); see the Chrome docs for current platform/flag requirements.
+Older builds exposing `self.ai.languageModel` (with `capabilities()`) are
+supported automatically.
 
-To use this, you need at least Chrome 127 (Dev Channel) and to enable the following flags.
+`ChromePromptConfiguration` options:
 
-- chrome://flags/#prompt-api-for-gemini-nano-multimodal-input
-- chrome://flags/#optimization-guide-on-device-model
+| Option | Description |
+| --- | --- |
+| `temperature`, `topK` | Sampling params (falls back to `LanguageModel.params()` defaults when available) |
+| `stream` | Use `promptStreaming()` and update the signal as chunks arrive |
+| `responseConstraint` | JSON Schema / RegExp for structured output |
+| `initialPrompts` | System / few-shot messages for the session |
+| `expectedInputs`, `expectedOutputs` | Modalities and languages (also used for `availability()`) |
+| `allowDownload` | Allow `create()` to download the model when availability is `downloadable` (needs a user gesture) |
+| `monitor` | `create({ monitor })` hook for download progress |
+| `debug` | Log prompts and responses |
 
-## Using the Gemini API
+A fresh session is created for each run and destroyed afterwards; the run's
+`AbortSignal` is passed to both `create()` and `prompt()`.
 
-You can now do text completion against Gemini. Import the Gemini module
-and use the same `prompt` function. This function requires a mandatory instance of `GeminiPromptConfiguration` with your Gemini API key.
+## Vercel AI SDK
 
-```JavaScript
-import {
-  prompt,
-  GeminiPromptConfiguration,
-} from "@paulkinlan/reactive-prompt/gemini";
-import { signal, effect } from "@preact/signals-core";
+The `/ai-sdk` adapter accepts any AI SDK `LanguageModel` (`@ai-sdk/openai`,
+`@ai-sdk/google`, `@ai-sdk/anthropic`, community providers, or a mock). It calls
+the model's `doGenerate` / `doStream` directly, so you don't need the `ai`
+package installed at all:
 
-const name = signal("Paul");
+```js
+import { prompt, AISDKPromptConfiguration } from "@paulkinlan/reactive-prompt/ai-sdk";
+import { createOpenAI } from "@ai-sdk/openai";
 
-const config = new GeminiPromptConfiguration();
-config.key = window.prompt("API Key");
-const response = prompt`${config}Just say the words "hello ${name}".`;
-
-effect(async () => {
-  console.log(await response.value);
+const openai = createOpenAI({ apiKey: "..." });
+const config = new AISDKPromptConfiguration({
+  model: openai("gpt-4.1-mini"),
+  system: "Answer in one sentence.",
+  temperature: 0.3,
+  stream: true, // optional: progressive updates via doStream
 });
 
-setTimeout(() => (name.value = "Serene"), 3000);
+const answer = prompt`${config}What is ${topic}?`;
 ```
 
-## Using the Claude API
+Want the full AI SDK pipeline (middleware, telemetry, gateway model ids)? Pass
+`generateText` / `streamText` from `ai` and they are used instead:
 
-You can now do text completion against Claude. Import the Claude module
-and use the same `prompt` function. This function requires a mandatory instance of `ClaudePromptConfiguration` with your Claude API key.
+```js
+import { generateText, streamText } from "ai";
 
-```JavaScript
-import {
-  prompt,
-  ClaudePromptConfiguration,
-} from "@paulkinlan/reactive-prompt/claude";
-import { signal, effect } from "@preact/signals-core";
-
-const name = signal("Paul");
-
-const config = new ClaudePromptConfiguration();
-config.key = window.prompt("API Key");
-const response = prompt`${config}Just say the words "hello ${name}".`;
-
-effect(async () => {
-  console.log(await response.value);
+const config = new AISDKPromptConfiguration({
+  model: "openai/gpt-5-mini", // gateway id
+  generateText,
+  streamText,
 });
-
-setTimeout(() => (name.value = "Serene"), 3000);
 ```
 
-## Using the OpenAI API
+Supported options: `model`, `generateText`, `streamText`, `stream`, `system`,
+`temperature`, `topP`, `topK`, `maxOutputTokens`, `providerOptions`, `debug`.
+`runAISDK(config, text, { signal })` is exported for one-off calls.
 
-You can now do text completion against OpenAI. Import the OpenAI module
-and use the same `prompt` function. This function requires a mandatory instance of `OpenAIPromptConfiguration` with your OpenAI API key.
+## Bring your own runner
 
-```JavaScript
-import {
-  prompt,
-  OpenAIPromptConfiguration,
-} from "@paulkinlan/reactive-prompt/openai";
-import { signal, effect } from "@preact/signals-core";
+`createPrompt(run)` turns any async function into a reactive `prompt` tag with
+the same abort and stale-result guarantees:
 
-const name = signal("Paul");
+```js
+import { createPrompt, disposePrompt } from "@paulkinlan/reactive-prompt/core";
 
-const config = new OpenAIPromptConfiguration();
-config.key = window.prompt("API Key");
-const response = prompt`${config}Just say the words "hello ${name}".`;
-
-effect(async () => {
-  console.log(await response.value);
+const prompt = createPrompt(async (text, { signal, onChunk }) => {
+  const res = await fetch("/api/generate", { method: "POST", body: text, signal });
+  return res.text();
 });
 
-setTimeout(() => (name.value = "Serene"), 3000);
+const summary = prompt`Summarize: ${article}`;
+
+// Later: abort any in-flight call and stop reacting.
+disposePrompt(summary);
 ```
 
-## Using the Ollama API
+`run` receives `(promptText, { signal, configuration, onChunk })`. Call
+`onChunk(textSoFar)` to stream partial output. Pass `{ onError }` as the
+second argument to `createPrompt` to handle errors yourself.
 
-You can now do text completion against Ollama. Import the Ollama module
-and use the same `prompt` function. This function does not require a configuration object and will default to `llama3.2` as the model. If you need to change the model, you can pass in a `model` property in to the `OllamaPromptConfiguration` object.
+## Cancellation
 
-```JavaScript
-import {
-  prompt,
-  OllamaPromptConfiguration,
-} from "@paulkinlan/reactive-prompt/ollama";
-import { signal, effect } from "@preact/signals-core";
+- Changing a dependency aborts the in-flight request (`AbortError` with
+  `stale: true`) and starts a new one.
+- `abortPrompt(result)` aborts the current request but keeps reacting.
+- `disposePrompt(result)` aborts and stops reacting to future changes.
 
-const name = signal("Paul");
+## Gemini, Claude, OpenAI and Ollama
 
-const config = new OllamaPromptConfiguration();
+These require a configuration with your API key (except Ollama). Never ship
+production API keys to the browser — use a server-side proxy (`baseURL`) instead.
+
+```js
+import { prompt, GeminiPromptConfiguration } from "@paulkinlan/reactive-prompt/gemini";
+const config = new GeminiPromptConfiguration({ key, model: "gemini-3-flash-preview" });
 const response = prompt`${config}Just say the words "hello ${name}".`;
+```
 
-effect(async () => {
-  console.log(await response.value);
-});
+```js
+import { prompt, ClaudePromptConfiguration } from "@paulkinlan/reactive-prompt/claude";
+const config = new ClaudePromptConfiguration({ key, dangerouslyAllowBrowser: true });
+```
 
-setTimeout(() => (name.value = "Serene"), 3000);
+```js
+import { prompt, OpenAIPromptConfiguration } from "@paulkinlan/reactive-prompt/openai";
+const config = new OpenAIPromptConfiguration({ key, baseURL: "https://my-proxy.example/v1" });
+```
 
+```js
+import { prompt, OllamaPromptConfiguration } from "@paulkinlan/reactive-prompt/ollama";
+const config = new OllamaPromptConfiguration({ model: "llama3.2", host: "http://127.0.0.1:11434" });
+```
+
+All provider configurations accept `temperature`, `topP`, `topK` (where
+supported), `maxOutputTokens`, `model` and `debug`.
+
+## Development
+
+```bash
+npm ci
+npm run check   # syntax check
+npm test        # Vitest
+npm run build   # Vite library build -> dist/
+npm run dev     # demos in demo/
 ```
